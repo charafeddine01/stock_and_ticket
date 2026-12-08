@@ -225,7 +225,7 @@
                             <span class="input-group-text bg-light text-muted border-end-0">
                                 <i class="fa-solid fa-user"></i>
                             </span>
-                            <input asp-for="Username" class="form-control" placeholder="@(isArabic ? "مثال: abbas أو hOuta" : "e.g. abbas or hOuta")" required autofocus />
+                            <input asp-for="Username" class="form-control" placeholder="@(isArabic ? "مثال: username أو DOMAIN\\user" : "e.g. username or DOMAIN\\user")" required autofocus />
                         </div>
                         <span asp-validation-for="Username" class="text-danger small"></span>
                     </div>

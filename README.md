@@ -79,7 +79,7 @@ To configure between SQLite and MariaDB/MySQL:
   "DatabaseProvider": "Sqlite", // Options: "Sqlite" or "MySql"
   "ConnectionStrings": {
     "SqliteConnection": "Data Source=solvis.db",
-    "MySqlConnection": "server=localhost;port=3306;database=SOLVIS_DB;user=root;password=;CharSet=utf8mb4;"
+    "MySqlConnection": "server=localhost;port=3306;database=SOLVIS_DB;user=solvis_user;password=solvis;CharSet=utf8mb4;"
   }
 }
 ```

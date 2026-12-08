@@ -9,9 +9,11 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
 using Moq;
 using StockPortal.Controllers;
 using StockPortal.Data;
+using StockPortal.Middleware;
 using StockPortal.Models;
 using StockPortal.Services;
 using StockPortal.ViewModels;
@@ -559,6 +561,171 @@ namespace StockPortal.Tests
             Assert.Equal("AccessDenied", redirectResult.ActionName);
             Assert.Equal("NoWindowsIdentity", redirectResult.RouteValues?["reason"]);
             Assert.Equal("Unspecified", redirectResult.RouteValues?["username"]);
+        }
+
+        [Fact]
+        public void NetworkInfoHelper_GetClientDeviceName_DoesNotHangOnOfflineNetwork()
+        {
+            var httpContext = new DefaultHttpContext();
+            httpContext.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("192.165.1.77");
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var deviceName = NetworkInfoHelper.GetClientDeviceName(httpContext);
+            sw.Stop();
+
+            // Resolution must take less than 1.5 seconds even on completely offline/unreachable network IP
+            Assert.True(sw.ElapsedMilliseconds < 1500, $"Expected resolution in <1500ms but took {sw.ElapsedMilliseconds}ms");
+            Assert.False(string.IsNullOrWhiteSpace(deviceName));
+        }
+
+        [Fact]
+        public void NetworkInfoHelper_ResolveWorkstationUser_ResolvesOfflineSubnetWildcard()
+        {
+            var configData = new Dictionary<string, string?>
+            {
+                { "Authentication:WorkstationUserMappings:192.165.1.*", "mapped.user" }
+            };
+            var config = new ConfigurationBuilder().AddInMemoryCollection(configData).Build();
+
+            var httpContext = new DefaultHttpContext();
+            httpContext.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("192.165.1.180");
+
+            var user = NetworkInfoHelper.ResolveWorkstationUser(httpContext, config);
+            Assert.Equal("mapped.user", user);
+        }
+
+        [Theory]
+        [InlineData("192.168.77.2")]
+        [InlineData("192.165.1.50")]
+        [InlineData("10.0.0.15")]
+        public void NetworkInfoHelper_ResolveWorkstationUser_ReturnsNull_WhenUnconfigured(string remoteIp)
+        {
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>()).Build();
+
+            var httpContext = new DefaultHttpContext();
+            httpContext.Connection.RemoteIpAddress = System.Net.IPAddress.Parse(remoteIp);
+
+            var user = NetworkInfoHelper.ResolveWorkstationUser(httpContext, config);
+            Assert.Null(user);
+        }
+
+        [Fact]
+        public void AppClientIdentity_And_ClientIdentityService_RespectRemoteVsLocalBoundaries()
+        {
+            Assert.Equal("jane.doe", AppClientIdentity.NormalizeUsername(@"HOSPITAL\jane.doe"));
+            Assert.Equal("jane.doe", AppClientIdentity.NormalizeUsername("jane.doe@hospital.local"));
+            Assert.Equal(string.Empty, AppClientIdentity.NormalizeUsername("Unspecified"));
+            Assert.False(string.IsNullOrWhiteSpace(AppClientIdentity.CurrentPcUsername));
+
+            // Remote client without resolved identity must NOT leak host Environment.UserName
+            var remoteCtx = new DefaultHttpContext();
+            remoteCtx.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("192.165.1.55");
+            var remoteService = new ClientIdentityService(new HttpContextAccessor { HttpContext = remoteCtx });
+            Assert.Equal(string.Empty, remoteService.GetClientUsername());
+
+            // Local loopback request falls back to AppClientIdentity.CurrentPcUsername
+            var localCtx = new DefaultHttpContext();
+            localCtx.Connection.RemoteIpAddress = System.Net.IPAddress.Loopback;
+            var localService = new ClientIdentityService(new HttpContextAccessor { HttpContext = localCtx });
+            Assert.Equal(AppClientIdentity.CurrentPcUsername, localService.GetClientUsername());
+        }
+
+        [Fact]
+        public async Task DomainAuthMiddleware_RemoteIpWithoutIdentity_DoesNotBypass_RedirectsToLogin()
+        {
+            using var db = GetInMemoryDbContext(Guid.NewGuid().ToString());
+            db.Users.Add(new User
+            {
+                Id = 1,
+                DomainUser = "Abbas",
+                FullName = "Abbas",
+                Role = SystemRoles.Admin,
+                IsActive = true
+            });
+            await db.SaveChangesAsync();
+
+            var nextCalled = false;
+            var middleware = new DomainAuthMiddleware(_ =>
+            {
+                nextCalled = true;
+                return Task.CompletedTask;
+            });
+
+            var httpContext = new DefaultHttpContext();
+            httpContext.Request.Path = "/";
+            httpContext.Connection.RemoteIpAddress = System.Net.IPAddress.Parse("192.165.1.50");
+
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>()).Build();
+            var envMock = new Mock<IHostEnvironment>();
+            envMock.Setup(e => e.EnvironmentName).Returns("Production");
+
+            await middleware.InvokeAsync(httpContext, db, config, envMock.Object);
+
+            Assert.False(nextCalled);
+            Assert.Equal(302, httpContext.Response.StatusCode);
+            Assert.StartsWith("/Account/Login", httpContext.Response.Headers["Location"].ToString());
+        }
+
+        [Fact]
+        public async Task DomainAuthMiddleware_LocalLoopback_ResolvesAndStoresCurrentPcUsername()
+        {
+            using var db = GetInMemoryDbContext(Guid.NewGuid().ToString());
+            var pcUser = AppClientIdentity.CurrentPcUsername;
+            db.Users.Add(new User
+            {
+                Id = 7,
+                DomainUser = pcUser,
+                FullName = "Local Workstation User",
+                Role = SystemRoles.Admin,
+                IsActive = true
+            });
+            await db.SaveChangesAsync();
+
+            var nextCalled = false;
+            var middleware = new DomainAuthMiddleware(_ =>
+            {
+                nextCalled = true;
+                return Task.CompletedTask;
+            });
+
+            var httpContext = new DefaultHttpContext();
+            httpContext.Request.Path = "/";
+            httpContext.Connection.RemoteIpAddress = System.Net.IPAddress.Loopback;
+
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>()).Build();
+            var envMock = new Mock<IHostEnvironment>();
+            envMock.Setup(e => e.EnvironmentName).Returns("Production");
+
+            await middleware.InvokeAsync(httpContext, db, config, envMock.Object);
+
+            Assert.True(nextCalled);
+            Assert.Equal(pcUser, httpContext.Items[ClientIdentityService.HttpContextItemKey]);
+            var matched = Assert.IsType<User>(httpContext.Items["CurrentUser"]);
+            Assert.Equal(pcUser, matched.DomainUser);
+        }
+
+        [Fact]
+        public void DbInitializer_Initialize_DoesNotSeedAnyUsers_WhenEmptyOrPopulated()
+        {
+            using var emptyDb = GetInMemoryDbContext(Guid.NewGuid().ToString());
+            DbInitializer.Initialize(emptyDb);
+            Assert.Empty(emptyDb.Users.ToList());
+
+            using var populatedDb = GetInMemoryDbContext(Guid.NewGuid().ToString());
+            populatedDb.Users.Add(new User
+            {
+                Id = 1,
+                DomainUser = "custom.admin",
+                FullName = "Custom Admin",
+                Role = SystemRoles.Admin,
+                IsActive = true
+            });
+            populatedDb.SaveChanges();
+
+            DbInitializer.Initialize(populatedDb);
+            var users = populatedDb.Users.ToList();
+            Assert.Single(users);
+            Assert.Equal("custom.admin", users[0].DomainUser);
         }
     }
 }

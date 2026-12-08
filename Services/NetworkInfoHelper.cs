@@ -375,19 +375,23 @@ namespace StockPortal.Services
                 return cachedName;
             }
 
-            // 1. Attempt reverse DNS resolution on intranet LAN
+            // 1. Attempt reverse DNS resolution on intranet LAN (fast non-blocking timeout)
             try
             {
                 if (IPAddress.TryParse(clientIp, out var parsedIp) && !IPAddress.IsLoopback(parsedIp))
                 {
-                    var hostEntry = Dns.GetHostEntry(parsedIp);
-                    if (!string.IsNullOrWhiteSpace(hostEntry.HostName))
+                    var dnsTask = System.Threading.Tasks.Task.Run(() => Dns.GetHostEntry(parsedIp));
+                    if (dnsTask.Wait(200))
                     {
-                        var shortName = hostEntry.HostName.Split('.').First().Trim();
-                        if (!string.IsNullOrWhiteSpace(shortName) && shortName != clientIp)
+                        var hostEntry = dnsTask.Result;
+                        if (!string.IsNullOrWhiteSpace(hostEntry.HostName))
                         {
-                            _deviceCache[clientIp] = shortName;
-                            return shortName;
+                            var shortName = hostEntry.HostName.Split('.').First().Trim();
+                            if (!string.IsNullOrWhiteSpace(shortName) && shortName != clientIp)
+                            {
+                                _deviceCache[clientIp] = shortName;
+                                return shortName;
+                            }
                         }
                     }
                 }
@@ -397,7 +401,7 @@ namespace StockPortal.Services
             // 2. Attempt NetBIOS Node Status query (UDP 137) for Windows workstations on LAN
             try
             {
-                var netBiosName = ResolveNetBiosName(clientIp, 600);
+                var netBiosName = ResolveNetBiosName(clientIp, 200);
                 if (!string.IsNullOrWhiteSpace(netBiosName))
                 {
                     _deviceCache[clientIp] = netBiosName;
@@ -465,7 +469,21 @@ namespace StockPortal.Services
         }
 
         /// <summary>
-        /// Resolves the Windows / workstation username for a client based on workstation mapping, device name, or IP.
+        /// Determines whether the HTTP request originates from the local host machine itself.
+        /// </summary>
+        public static bool IsLocalRequest(HttpContext? httpContext)
+        {
+            if (httpContext == null) return false;
+
+            var clientIp = GetClientIpAddress(httpContext);
+            return clientIp == "127.0.0.1" ||
+                   clientIp == "::1" ||
+                   clientIp == GetLocalPrimaryIpAddress() ||
+                   IsLocalHost(httpContext.Connection.RemoteIpAddress);
+        }
+
+        /// <summary>
+        /// Resolves the Windows / workstation username for a client based strictly on explicit configuration mappings.
         /// </summary>
         public static string? ResolveWorkstationUser(HttpContext? httpContext, Microsoft.Extensions.Configuration.IConfiguration? config = null)
         {
@@ -474,7 +492,7 @@ namespace StockPortal.Services
             var clientIp = GetClientIpAddress(httpContext);
             var clientDevice = GetClientDeviceName(httpContext);
 
-            // 1. Check configuration-based workstation mappings (e.g. in appsettings.json)
+            // Check explicit configuration-based workstation mappings (e.g. in appsettings.json)
             if (config != null)
             {
                 var mappings = config.GetSection("Authentication:WorkstationUserMappings");
@@ -495,23 +513,28 @@ namespace StockPortal.Services
                         if (!string.IsNullOrWhiteSpace(userByIp))
                             return userByIp.Trim();
                     }
-                }
-            }
 
-            // 2. Built-in workstation heuristics for the primary client workstation
-            if (!string.IsNullOrWhiteSpace(clientDevice))
-            {
-                if (clientDevice.Equals("MYPC", StringComparison.OrdinalIgnoreCase))
-                {
-                    return "Abbas";
-                }
-            }
+                    // Match by Subnet / Wildcard (e.g. "192.168.10.*")
+                    foreach (var child in mappings.GetChildren())
+                    {
+                        var pattern = child.Key;
+                        var targetUser = child.Value;
+                        if (string.IsNullOrWhiteSpace(pattern) || string.IsNullOrWhiteSpace(targetUser))
+                            continue;
 
-            if (!string.IsNullOrWhiteSpace(clientIp))
-            {
-                if (clientIp == "192.168.77.2")
-                {
-                    return "Abbas";
+                        if (pattern.EndsWith(".*"))
+                        {
+                            var prefix = pattern.Substring(0, pattern.Length - 1);
+                            if (clientIp.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                                return targetUser.Trim();
+                        }
+                        else if (pattern.EndsWith(".0/24"))
+                        {
+                            var prefix = pattern.Substring(0, pattern.Length - 4);
+                            if (clientIp.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                                return targetUser.Trim();
+                        }
+                    }
                 }
             }
 

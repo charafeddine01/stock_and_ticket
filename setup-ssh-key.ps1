@@ -1,10 +1,10 @@
 # ==============================================================================
-# Setup Passwordless SSH Key to Ubuntu Server (192.168.77.5)
+# Setup Passwordless SSH Key to Ubuntu Server (192.165.1.180)
 # Run once to enable 100% automated passwordless deployment
 # ==============================================================================
 
 param(
-    [string]$ServerIp = "192.168.77.5",
+    [string]$ServerIp = "192.165.1.180",
     [string]$User = "solvis"
 )
 

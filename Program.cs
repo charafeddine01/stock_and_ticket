@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Localization;
 using Microsoft.EntityFrameworkCore;
@@ -10,9 +11,23 @@ using StockPortal.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Capture host PC username once into global client identity state (used only for local requests)
+AppClientIdentity.InitializeFromEnvironment();
+
+// Data Protection Keys Persistence (persisted to ./keys for consistent authentication & anti-forgery across reboots on Linux)
+var keysFolder = Path.Combine(builder.Environment.ContentRootPath, "keys");
+if (!Directory.Exists(keysFolder))
+{
+    try { Directory.CreateDirectory(keysFolder); } catch { }
+}
+builder.Services.AddDataProtection()
+    .PersistKeysToFileSystem(new DirectoryInfo(keysFolder))
+    .SetApplicationName("SOLVIS");
+
 // Add services to the container.
 builder.Services.AddControllersWithViews();
 builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<IClientIdentityService, ClientIdentityService>();
 builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
 builder.Services.AddScoped<INotificationService, NotificationService>();
 builder.Services.AddScoped<ILocalizationService, LocalizationService>();
@@ -62,22 +77,57 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         options.AccessDeniedPath = "/Account/AccessDenied";
     });
 
-// Multi-provider Database setup (SQLite by default for zero-config run, or MySQL/MariaDB)
-var dbProvider = builder.Configuration.GetValue<string>("DatabaseProvider") ?? "Sqlite";
+// Multi-provider Database setup (MySQL or SQLite)
+var dbProvider = builder.Configuration.GetValue<string>("DatabaseProvider") ?? "MySql";
 var mySqlConn = builder.Configuration.GetConnectionString("MySqlConnection") 
-                ?? "server=localhost;port=3306;database=SOLVIS_DB;user=root;password=;CharSet=utf8mb4;";
+                ?? builder.Configuration.GetConnectionString("DefaultConnection") 
+                ?? "server=localhost;port=3306;database=SOLVIS_DB;user=solvis_user;password=solvis;CharSet=utf8mb4;";
 var sqliteConn = builder.Configuration.GetConnectionString("SqliteConnection") 
-                 ?? builder.Configuration.GetConnectionString("DefaultConnection") 
-                 ?? "Data Source=solvis.db";
+                 ?? $"Data Source={Path.Combine(builder.Environment.ContentRootPath, "solvis.db")}";
 
-if (dbProvider.Equals("MySql", StringComparison.OrdinalIgnoreCase))
+bool isExplicitMySql = dbProvider.Equals("MySql", StringComparison.OrdinalIgnoreCase);
+bool isExplicitSqlite = dbProvider.Equals("Sqlite", StringComparison.OrdinalIgnoreCase);
+
+bool useMySql = false;
+if (isExplicitMySql)
+{
+    // SQLite disabled: Exclusively connect to MySQL
+    useMySql = true;
+}
+else if (isExplicitSqlite)
+{
+    useMySql = false;
+}
+else // "Auto" mode: probe MySQL first, fallback to SQLite if absent
+{
+    try
+    {
+        using var testConn = new MySqlConnector.MySqlConnection(mySqlConn);
+        var connectTask = testConn.OpenAsync();
+        if (connectTask.Wait(1500) && testConn.State == System.Data.ConnectionState.Open)
+        {
+            useMySql = true;
+            testConn.Close();
+        }
+    }
+    catch
+    {
+        useMySql = false;
+    }
+}
+
+if (useMySql)
 {
     builder.Services.AddDbContext<StockDbContext>(options =>
-        options.UseMySql(mySqlConn, new MySqlServerVersion(new Version(8, 0, 36)))
+        options.UseMySql(mySqlConn, new MySqlServerVersion(new Version(8, 0, 36)), mySqlOptions =>
+        {
+            mySqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(2), errorNumbersToAdd: null);
+        })
     );
 }
 else
 {
+    // Resilient fallback to SQLite (solvis.db) - ensures 100% portal uptime even if MySQL is absent or stopped
     builder.Services.AddDbContext<StockDbContext>(options =>
         options.UseSqlite(sqliteConn)
     );

@@ -1,6 +1,9 @@
 @inject StockPortal.Services.ICurrentUserService CurrentUser
+@inject StockPortal.Data.StockDbContext DbContext
 @{
     ViewData["Title"] = Loc["System Information & Security Compliance"];
+    var isSqlite = DbContext.Database.ProviderName?.Contains("Sqlite") == true;
+    var dbName = isSqlite ? "SQLite (solvis.db)" : "MySQL (SOLVIS_DB)";
 }
 
 <div class="row justify-content-center">
@@ -29,8 +32,9 @@
                             <p class="small text-muted mb-2">@(Loc.IsArabic ? "مخطط قاعدة بيانات متعدد يدعم خوادم MariaDB/MySQL و SQLite مع دعم التعريب الكامل." : "Multi-provider Entity Framework Core schema supporting MariaDB/MySQL and SQLite with full bilingual Arabic localization.")</p>
                             <ul class="list-unstyled small mb-0">
                                 <li><strong>@(Loc.IsArabic ? "منصة التشغيل:" : "Runtime Platform:")</strong> SOLVIS (.NET 10.0 MVC)</li>
-                                <li><strong>@(Loc.IsArabic ? "اسم قاعدة البيانات:" : "Database Name:")</strong> <code>SOLVIS_DB</code></li>
-                                <li><strong>@(Loc.IsArabic ? "محرك البيانات:" : "ORM Engine:")</strong> Microsoft Entity Framework Core</li>
+                                <li><strong>@(Loc.IsArabic ? "إصدار النظام:" : "System Version:")</strong> <span class="badge bg-secondary-subtle border text-secondary font-monospace" dir="ltr">v@(AppVersion.Current)</span>@(string.IsNullOrEmpty(AppVersion.DeployDate) ? "" : $" ({AppVersion.DeployDate})")</li>
+                                <li><strong>@(Loc.IsArabic ? "محرك البيانات النشط:" : "Active Database:")</strong> <span class="badge @(isSqlite ? "bg-info-subtle border border-info text-dark" : "bg-success-subtle border border-success text-success") font-monospace">@dbName</span></li>
+                                <li><strong>@(Loc.IsArabic ? "محرك الـ ORM:" : "ORM Engine:")</strong> Microsoft Entity Framework Core</li>
                                 <li><strong>@(Loc.IsArabic ? "سجل تدقيق العهد:" : "Custody Audit Trail:")</strong> <code>asset_history</code></li>
                                 <li><strong>@(Loc.IsArabic ? "سجلات الصيانة:" : "Service Logging:")</strong> <code>asset_maintenance</code></li>
                             </ul>

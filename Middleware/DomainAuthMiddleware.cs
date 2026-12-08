@@ -26,8 +26,9 @@ namespace StockPortal.Middleware
             _next = next;
         }
 
-        public async Task InvokeAsync(HttpContext context, StockDbContext dbContext, IConfiguration configuration, IHostEnvironment env)
+        public async Task InvokeAsync(HttpContext context, StockDbContext dbContext, IConfiguration configuration, IHostEnvironment env, IClientIdentityService? clientIdentityService = null)
         {
+            var identityService = clientIdentityService ?? new ClientIdentityService(new HttpContextAccessor { HttpContext = context });
             var path = context.Request.Path.Value?.ToLower() ?? "";
 
             // 1. Bypass authentication check for static assets, Login, Logout, AutoLogin, AccessDenied rejection page & public ticket submission
@@ -36,6 +37,7 @@ namespace StockPortal.Middleware
                 path.StartsWith("/lib") ||
                 path.StartsWith("/images") ||
                 path.StartsWith("/favicon.ico") ||
+                path.StartsWith("/home/error") ||
                 path.StartsWith("/account/login") ||
                 path.StartsWith("/account/logout") ||
                 path.StartsWith("/account/autologin") ||
@@ -88,6 +90,7 @@ namespace StockPortal.Middleware
                     context.Items["CurrentUser"] = effectiveUser;
                     context.Items["PhysicalUser"] = cookieUser;
                     context.Items["IsPhysicalAdmin"] = isAuthAdmin;
+                    identityService.SetClientUsername(context, effectiveUser.DomainUser ?? cookieUser.DomainUser);
                     var authMethod = context.User.FindFirst("AuthMethod")?.Value ?? "Password";
 
                     bool canAccessWindowsAuth = SafeGetBool(configuration, "Authentication:CanAccessUsingWindowsAuth", true);
@@ -161,80 +164,9 @@ namespace StockPortal.Middleware
                 return;
             }
 
-            // In production, prioritize server-verified Windows identity (IIS / Kestrel Negotiate).
-            string? rawUser = null;
-            if (context.User?.Identity?.IsAuthenticated == true && !string.IsNullOrWhiteSpace(context.User.Identity.Name))
-            {
-                rawUser = context.User.Identity.Name;
-            }
-
-            // Reverse-proxy identity headers are honored ONLY if explicitly trusted in config and from loopback/trusted proxy
-            bool trustProxyHeaders = SafeGetBool(configuration, "Authentication:TrustProxyHeaders", false);
-            var clientIp = NetworkInfoHelper.GetClientIpAddress(context);
-            bool isLoopbackOrLocal = clientIp == "127.0.0.1" || clientIp == "::1" || clientIp == NetworkInfoHelper.GetLocalPrimaryIpAddress() || NetworkInfoHelper.IsLocalHost(context.Connection.RemoteIpAddress);
-
-            if (string.IsNullOrWhiteSpace(rawUser) && trustProxyHeaders)
-            {
-                rawUser = context.Request.Headers["LOGON_USER"].FirstOrDefault()
-                    ?? context.Request.Headers["REMOTE_USER"].FirstOrDefault()
-                    ?? context.Request.Headers["X-Remote-User"].FirstOrDefault();
-            }
-
-            // Fallback to current host Windows user identity for loopback, or workstation telemetry over LAN
-            if (string.IsNullOrWhiteSpace(rawUser))
-            {
-                if (isLoopbackOrLocal)
-                {
-                    rawUser = Environment.UserName;
-                }
-                else
-                {
-                    // 1. Try NetBIOS type 0x03 user query over LAN
-                    try
-                    {
-                        rawUser = NetworkInfoHelper.ResolveNetBiosUser(clientIp, 400);
-                    }
-                    catch { }
-
-                    // 2. Try Workstation Hardware Asset mapping from DB
-                    if (string.IsNullOrWhiteSpace(rawUser))
-                    {
-                        try
-                        {
-                            string clientDevice = NetworkInfoHelper.GetClientDeviceName(context);
-                            if (!string.IsNullOrWhiteSpace(clientDevice) && !clientDevice.StartsWith("Unknown", StringComparison.OrdinalIgnoreCase))
-                            {
-                                var matchedAsset = await dbContext.Assets
-                                    .Include(a => a.User)
-                                    .FirstOrDefaultAsync(a => a.HospitalNo != null && a.HospitalNo.ToLower() == clientDevice.ToLower() && a.User != null && a.User.IsActive == true);
-                                if (matchedAsset?.User != null)
-                                {
-                                    rawUser = matchedAsset.User.DomainUser ?? matchedAsset.User.FullName;
-                                }
-                            }
-                        }
-                        catch { }
-                    }
-
-                    // 3. Try Workstation-to-User configuration mapping (e.g. MYPC or 192.168.77.2 -> Abbas)
-                    if (string.IsNullOrWhiteSpace(rawUser))
-                    {
-                        rawUser = NetworkInfoHelper.ResolveWorkstationUser(context, configuration);
-                    }
-                }
-            }
-
-            // Normalize PC username: strip DOMAIN\ or user@domain
-            string cleanUsername = rawUser ?? "";
-            if (cleanUsername.Contains('\\'))
-            {
-                cleanUsername = cleanUsername.Split('\\').Last();
-            }
-            if (cleanUsername.Contains('@'))
-            {
-                cleanUsername = cleanUsername.Split('@').First();
-            }
-            cleanUsername = cleanUsername.Trim();
+            // Resolve physical/client PC username once via centralized identity service
+            string? rawIdentityName = context.User?.Identity?.IsAuthenticated == true ? context.User.Identity.Name : null;
+            string cleanUsername = await identityService.ResolveClientUsernameAsync(context, dbContext, configuration);
 
             // If no username can be resolved at all, redirect to Login
             if (string.IsNullOrWhiteSpace(cleanUsername))
@@ -244,16 +176,16 @@ namespace StockPortal.Middleware
                 return;
             }
 
-            // 5. Query database strictly for the physical PC user first (exact DomainUser or exact FullName)
+            // 5. Query database strictly for the resolved client PC user (exact DomainUser or exact FullName)
             var search = cleanUsername.ToLower();
-            var rawSearch = rawUser?.ToLower();
+            var rawSearch = rawIdentityName?.Trim().ToLower();
 
             var pcUser = await dbContext.Users
                 .Include(u => u.Department)
                 .OrderByDescending(u => u.DomainUser != null && u.DomainUser.ToLower() == search)
                 .ThenByDescending(u => u.IsActive == true)
                 .FirstOrDefaultAsync(u =>
-                    (u.DomainUser != null && (u.DomainUser.ToLower() == search || (rawSearch != null && u.DomainUser.ToLower() == rawSearch))) ||
+                    (u.DomainUser != null && (u.DomainUser.ToLower() == search || (!string.IsNullOrWhiteSpace(rawSearch) && u.DomainUser.ToLower() == rawSearch))) ||
                     (u.FullName != null && u.FullName.ToLower() == search)
                 );
 
@@ -311,6 +243,7 @@ namespace StockPortal.Middleware
             context.Items["PhysicalUser"] = pcUser;
             context.Items["IsPhysicalAdmin"] = isPhysicalAdmin;
             context.Items["AuthMethod"] = "WindowsSSO";
+            identityService.SetClientUsername(context, matchedUser.DomainUser ?? cleanUsername);
 
             var claims = new List<Claim>
             {
@@ -362,6 +295,7 @@ namespace StockPortal.Middleware
 
         private static async Task SafeSignOutAsync(HttpContext context)
         {
+            context.Items.Remove(ClientIdentityService.HttpContextItemKey);
             if (HasSession(context))
             {
                 context.Session.Clear();

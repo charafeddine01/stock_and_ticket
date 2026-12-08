@@ -1,10 +1,17 @@
-<Project Sdk="Microsoft.NET.Sdk.Web">
+﻿<Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <Version>1.0.17</Version>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Update="version.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="9.0.2" />
@@ -14,10 +21,27 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Remove="StockPortal.Tests\**" />
-    <Content Remove="StockPortal.Tests\**" />
-    <EmbeddedResource Remove="StockPortal.Tests\**" />
-    <None Remove="StockPortal.Tests\**" />
+    <Compile Remove="StockPortal.Tests\**;cd_deploy_package\**;publish_linux\**;publish_ubuntu\**;offline_server_setup\**;keys\**" />
+    <Content Remove="StockPortal.Tests\**;cd_deploy_package\**;publish_linux\**;publish_ubuntu\**;offline_server_setup\**;keys\**" />
+    <EmbeddedResource Remove="StockPortal.Tests\**;cd_deploy_package\**;publish_linux\**;publish_ubuntu\**;offline_server_setup\**;keys\**" />
+    <None Remove="StockPortal.Tests\**;cd_deploy_package\**;publish_linux\**;publish_ubuntu\**;offline_server_setup\**;keys\**" />
   </ItemGroup>
 
 </Project>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

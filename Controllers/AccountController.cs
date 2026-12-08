@@ -23,13 +23,25 @@ namespace StockPortal.Controllers
         private readonly ICurrentUserService _currentUserService;
         private readonly IPasswordHasher<User> _passwordHasher;
         private readonly Microsoft.Extensions.Configuration.IConfiguration? _configuration;
+        private readonly IClientIdentityService? _clientIdentityService;
 
-        public AccountController(StockDbContext context, ICurrentUserService currentUserService, Microsoft.Extensions.Configuration.IConfiguration? configuration = null, IPasswordHasher<User>? passwordHasher = null)
+        public AccountController(
+            StockDbContext context,
+            ICurrentUserService currentUserService,
+            Microsoft.Extensions.Configuration.IConfiguration? configuration = null,
+            IPasswordHasher<User>? passwordHasher = null,
+            IClientIdentityService? clientIdentityService = null)
         {
             _context = context;
             _currentUserService = currentUserService;
             _configuration = configuration;
             _passwordHasher = passwordHasher ?? new PasswordHasher<User>();
+            _clientIdentityService = clientIdentityService;
+        }
+
+        private IClientIdentityService GetIdentityService()
+        {
+            return _clientIdentityService ?? new ClientIdentityService(new HttpContextAccessor { HttpContext = HttpContext });
         }
 
         private bool CanAccessWindowsAuth() => SafeGetBool(_configuration, "Authentication:CanAccessUsingWindowsAuth", true);
@@ -77,9 +89,12 @@ namespace StockPortal.Controllers
             }
             else
             {
-                // Revert to detected domain user
+                // Revert to detected client / domain user
                 HttpContext.Session.Remove("ActiveUserId");
-                TempData["SuccessMessage"] = $"Reverted to Windows PC identity ({Environment.UserName}).";
+                var detectedIdentity = GetIdentityService().GetClientUsername();
+                TempData["SuccessMessage"] = string.IsNullOrWhiteSpace(detectedIdentity)
+                    ? "Reverted to detected client identity."
+                    : $"Reverted to client identity ({detectedIdentity}).";
             }
 
             if (!string.IsNullOrEmpty(returnUrl) && Url.IsLocalUrl(returnUrl))
@@ -194,38 +209,17 @@ namespace StockPortal.Controllers
                 .Include(a => a.User)
                 .FirstOrDefaultAsync(a => a.HospitalNo != null && a.HospitalNo.ToLower() == clientDevice.ToLower());
 
-            // Resolve the Windows/workstation username, never confusing it with the machine/device name.
-            string? resolvedUser = !string.IsNullOrWhiteSpace(username) && !username.Equals("Unspecified", StringComparison.OrdinalIgnoreCase) && !username.Equals("Unknown", StringComparison.OrdinalIgnoreCase)
-                ? username.Trim()
-                : null;
+            // Resolve the Windows/workstation username via centralized identity service, never confusing it with the machine/device name.
+            string resolvedClientUser = await GetIdentityService().ResolveClientUsernameAsync(HttpContext, _context, _configuration, username);
+            string? resolvedUser = string.IsNullOrWhiteSpace(resolvedClientUser) ? null : resolvedClientUser;
 
-            if (string.IsNullOrWhiteSpace(resolvedUser))
-            {
-                var winUser = HttpContext.User?.Identity?.Name;
-                if (!string.IsNullOrWhiteSpace(winUser))
-                {
-                    resolvedUser = winUser.Contains('\\') ? winUser.Split('\\').Last() : (winUser.Contains('@') ? winUser.Split('@').First() : winUser);
-                }
-            }
-
-            // Fallback to assigned asset user
+            // Fallback to assigned asset user (including inactive users so AccessDenied can show accurate Inactive reason)
             if (string.IsNullOrWhiteSpace(resolvedUser) && asset?.User != null)
             {
-                resolvedUser = asset.User.DomainUser ?? asset.User.FullName;
-            }
-
-            // Fallback to workstation-to-user mapping (e.g. MYPC / 192.168.77.2 -> Abbas)
-            if (string.IsNullOrWhiteSpace(resolvedUser))
-            {
-                resolvedUser = NetworkInfoHelper.ResolveWorkstationUser(HttpContext, _configuration);
-            }
-
-            if (string.IsNullOrWhiteSpace(resolvedUser))
-            {
-                bool isLocal = clientIp == "127.0.0.1" || clientIp == "::1" || clientIp == NetworkInfoHelper.GetLocalPrimaryIpAddress() || NetworkInfoHelper.IsLocalHost(HttpContext.Connection.RemoteIpAddress);
-                if (isLocal)
+                resolvedUser = AppClientIdentity.NormalizeUsername(asset.User.DomainUser ?? asset.User.FullName);
+                if (!string.IsNullOrWhiteSpace(resolvedUser))
                 {
-                    resolvedUser = Environment.UserName;
+                    GetIdentityService().SetClientUsername(HttpContext, resolvedUser);
                 }
             }
 
@@ -281,28 +275,9 @@ namespace StockPortal.Controllers
         {
             string hostName = string.IsNullOrWhiteSpace(pcName) ? NetworkInfoHelper.GetClientDeviceName(HttpContext) : pcName.Trim();
             
-            // Resolve clean username: never fallback to PC hostname
-            string? cleanUsername = !string.IsNullOrWhiteSpace(username) && !username.Equals("Unspecified", StringComparison.OrdinalIgnoreCase) && !username.Equals("Unknown", StringComparison.OrdinalIgnoreCase)
-                ? username.Trim()
-                : null;
-
-            if (string.IsNullOrWhiteSpace(cleanUsername))
-            {
-                var winUser = HttpContext.User?.Identity?.Name;
-                if (!string.IsNullOrWhiteSpace(winUser))
-                {
-                    cleanUsername = winUser.Contains('\\') ? winUser.Split('\\').Last() : (winUser.Contains('@') ? winUser.Split('@').First() : winUser);
-                }
-            }
-            if (string.IsNullOrWhiteSpace(cleanUsername))
-            {
-                cleanUsername = NetworkInfoHelper.ResolveWorkstationUser(HttpContext, _configuration);
-            }
-            if (string.IsNullOrWhiteSpace(cleanUsername))
-            {
-                bool isLocal = NetworkInfoHelper.IsLocalHost(HttpContext.Connection.RemoteIpAddress);
-                cleanUsername = isLocal ? Environment.UserName : "Unregistered User";
-            }
+            // Resolve clean username via centralized identity service: never fallback to PC hostname or server OS user
+            string resolvedClientUser = await GetIdentityService().ResolveClientUsernameAsync(HttpContext, _context, _configuration, username);
+            string cleanUsername = string.IsNullOrWhiteSpace(resolvedClientUser) ? "Unregistered User" : resolvedClientUser;
 
             // Resolve target asset
             Asset? asset = null;
@@ -458,7 +433,9 @@ namespace StockPortal.Controllers
                 .Include(u => u.Department)
                 .FirstOrDefaultAsync(u =>
                     (u.DomainUser != null && u.DomainUser.ToLower() == cleanUsername) ||
-                    (u.FullName != null && u.FullName.ToLower() == cleanUsername)
+                    (u.FullName != null && u.FullName.ToLower() == cleanUsername) ||
+                    (u.FullName != null && u.FullName.ToLower().StartsWith(cleanUsername + " ")) ||
+                    (cleanUsername == "admin" && (u.Role == SystemRoles.Admin || (u.Role != null && (u.Role.Contains("ADMIN") || u.Role.Contains("SYSADMIN")))))
                 );
 
             if (user == null)
@@ -528,6 +505,7 @@ namespace StockPortal.Controllers
             };
 
             await HttpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity), authProperties);
+            GetIdentityService().SetClientUsername(HttpContext, user.DomainUser ?? model.Username);
 
             if (!string.IsNullOrEmpty(model.ReturnUrl) && Url.IsLocalUrl(model.ReturnUrl))
             {
@@ -549,92 +527,9 @@ namespace StockPortal.Controllers
             Response.Cookies.Delete("SOLVIS.SignedOut");
             Response.Cookies.Delete("SOLVIS.WorkstationUser"); // Purge any legacy client cookie
 
-            string? rawUser = null;
+            string cleanUsername = await GetIdentityService().ResolveClientUsernameAsync(HttpContext, _context, _configuration);
 
-            // 1. Attempt to resolve server-verified Windows identity (IIS / Kestrel Windows Auth / Kerberos)
-            if (User?.Identity?.IsAuthenticated == true && !string.IsNullOrWhiteSpace(User.Identity.Name))
-            {
-                rawUser = User.Identity.Name;
-            }
-
-            // 2. Check trusted reverse-proxy headers (Active Directory reverse proxy / ARR / Apache / Nginx auth)
-            if (string.IsNullOrWhiteSpace(rawUser))
-            {
-                rawUser = Request.Headers["LOGON_USER"].FirstOrDefault()
-                    ?? Request.Headers["REMOTE_USER"].FirstOrDefault()
-                    ?? Request.Headers["X-Remote-User"].FirstOrDefault();
-            }
-
-            // 3. Localhost loopback fallback (strictly for development/local testing on same machine)
-            var clientIp = NetworkInfoHelper.GetClientIpAddress(HttpContext);
-            bool isLoopbackOrLocal = clientIp == "127.0.0.1" || clientIp == "::1" || NetworkInfoHelper.IsLocalHost(HttpContext.Connection.RemoteIpAddress);
-            if (string.IsNullOrWhiteSpace(rawUser) && isLoopbackOrLocal)
-            {
-                rawUser = Environment.UserName;
-            }
-
-            // 4. Over LAN, attempt to query the logged-in Windows user from the client workstation via NetBIOS (UDP 137, type 0x03)
-            if (string.IsNullOrWhiteSpace(rawUser))
-            {
-                try
-                {
-                    rawUser = NetworkInfoHelper.ResolveNetBiosUser(clientIp, 500);
-                }
-                catch { }
-            }
-
-            // 5. Workstation Hardware Asset Mapping: Check if client device has an assigned user in hospital assets
-            if (string.IsNullOrWhiteSpace(rawUser))
-            {
-                try
-                {
-                    string clientDevice = NetworkInfoHelper.GetClientDeviceName(HttpContext);
-                    if (!string.IsNullOrWhiteSpace(clientDevice) && !clientDevice.StartsWith("Unknown", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var matchedAsset = await _context.Assets
-                            .Include(a => a.User)
-                            .FirstOrDefaultAsync(a => a.HospitalNo != null && a.HospitalNo.ToLower() == clientDevice.ToLower() && a.User != null && a.User.IsActive == true);
-
-                        if (matchedAsset?.User != null)
-                        {
-                            rawUser = matchedAsset.User.DomainUser ?? matchedAsset.User.FullName;
-                        }
-                    }
-                }
-                catch { }
-            }
-
-            // 6. Workstation-to-User configuration mapping (e.g. MYPC or 192.168.77.2 -> Abbas)
-            if (string.IsNullOrWhiteSpace(rawUser))
-            {
-                rawUser = NetworkInfoHelper.ResolveWorkstationUser(HttpContext, _configuration);
-            }
-
-            // 7. Non-interactive NTLM message in Authorization header (if client sent Type 3 message without popup)
-            if (string.IsNullOrWhiteSpace(rawUser))
-            {
-                var authHeader = Request.Headers["Authorization"].FirstOrDefault();
-                if (!string.IsNullOrWhiteSpace(authHeader) && authHeader.StartsWith("NTLM ", StringComparison.OrdinalIgnoreCase))
-                {
-                    try
-                    {
-                        var tokenBytes = Convert.FromBase64String(authHeader.Substring(5).Trim());
-                        var parsed = NtlmAuthHelper.ParseType3(tokenBytes);
-                        if (!string.IsNullOrWhiteSpace(parsed.username))
-                        {
-                            rawUser = parsed.username;
-                        }
-                    }
-                    catch { }
-                }
-            }
-
-            string cleanUsername = rawUser ?? "";
-            if (cleanUsername.Contains('\\')) cleanUsername = cleanUsername.Split('\\').Last();
-            if (cleanUsername.Contains('@')) cleanUsername = cleanUsername.Split('@').First();
-            cleanUsername = cleanUsername.Trim();
-
-            // 8. If no verified Windows username could be detected automatically:
+            // If no verified Windows username could be detected automatically:
             // NEVER issue a 401 WWW-Authenticate challenge! Stop any browser popup dialog!
             if (string.IsNullOrWhiteSpace(cleanUsername))
             {
@@ -709,6 +604,7 @@ namespace StockPortal.Controllers
         public async Task<IActionResult> Logout()
         {
             await HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+            GetIdentityService().ClearClientUsername(HttpContext);
             if (HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.ISessionFeature>()?.Session != null)
             {
                 HttpContext.Session.Clear();

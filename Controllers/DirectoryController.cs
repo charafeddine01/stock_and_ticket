@@ -18,41 +18,37 @@ namespace StockPortal.Controllers
         private readonly StockDbContext _context;
         private readonly ICurrentUserService _currentUserService;
         private readonly IPasswordHasher<User> _passwordHasher;
+        private readonly IClientIdentityService? _clientIdentityService;
 
-        public DirectoryController(StockDbContext context, ICurrentUserService currentUserService, IPasswordHasher<User>? passwordHasher = null)
+        public DirectoryController(StockDbContext context, ICurrentUserService currentUserService, IPasswordHasher<User>? passwordHasher = null, IClientIdentityService? clientIdentityService = null)
         {
             _context = context;
             _currentUserService = currentUserService;
             _passwordHasher = passwordHasher ?? new PasswordHasher<User>();
+            _clientIdentityService = clientIdentityService;
         }
 
         /// <summary>
-        /// Resolves the physical workstation or domain username from HTTP headers or local environment.
+        /// Resolves the active client or domain username from the centralized identity service.
         /// </summary>
         private string GetRequestDomainUser()
         {
-            // Prioritize server-verified authenticated identity
+            // Prioritize server-verified authenticated identity / centralized client username
             string? rawUser = _currentUserService.GetDomainUser();
+            if (string.IsNullOrWhiteSpace(rawUser) && _clientIdentityService != null)
+            {
+                rawUser = _clientIdentityService.GetClientUsername();
+            }
             if (string.IsNullOrWhiteSpace(rawUser))
             {
-                rawUser = HttpContext?.User?.Identity?.Name;
+                rawUser = HttpContext?.User?.FindFirst("DomainUser")?.Value ?? HttpContext?.User?.Identity?.Name;
+            }
+            if (string.IsNullOrWhiteSpace(rawUser) && HttpContext != null && NetworkInfoHelper.IsLocalRequest(HttpContext))
+            {
+                rawUser = AppClientIdentity.CurrentPcUsername;
             }
 
-            if (string.IsNullOrWhiteSpace(rawUser))
-            {
-                rawUser = Environment.UserName;
-            }
-
-            string cleanUsername = rawUser ?? "";
-            if (cleanUsername.Contains('\\'))
-            {
-                cleanUsername = cleanUsername.Split('\\').Last();
-            }
-            if (cleanUsername.Contains('@'))
-            {
-                cleanUsername = cleanUsername.Split('@').First();
-            }
-            return cleanUsername.Trim();
+            return AppClientIdentity.NormalizeUsername(rawUser);
         }
 
         /// <summary>

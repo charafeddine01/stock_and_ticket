@@ -592,7 +592,7 @@ namespace StockPortal.Controllers
             sb.AppendLine($"• Location: {roomDesc}");
             sb.AppendLine($"• Custodian / User: {userDesc}");
             sb.AppendLine($"• Equipment: {hardwareDesc}");
-            sb.AppendLine($"• Reporter: {currentUser?.FullName ?? "System"} ({currentUser?.DomainUser ?? Environment.UserName})");
+            sb.AppendLine($"• Reporter: {currentUser?.FullName ?? "System"} ({currentUser?.DomainUser ?? _currentUserService.GetDomainUser()})");
             sb.AppendLine($"• Department: {currentUser?.Department?.Name ?? "General"}");
             sb.AppendLine($"• Timestamp: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
 

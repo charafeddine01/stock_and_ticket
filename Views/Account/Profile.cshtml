@@ -47,7 +47,7 @@
                 <div class="p-2 bg-light rounded text-start small font-monospace mb-3">
                     <div class="d-flex justify-content-between text-muted">
                         <span>@Loc["Domain Username:"]</span>
-                        <strong class="text-dark">@(Model.DomainUser ?? Environment.UserName)</strong>
+                        <strong class="text-dark">@(string.IsNullOrWhiteSpace(Model.DomainUser) ? CurrentUser.GetDomainUser() : Model.DomainUser)</strong>
                     </div>
                     <div class="d-flex justify-content-between text-muted mt-1">
                         <span>@Loc["Machine / Host:"]</span>

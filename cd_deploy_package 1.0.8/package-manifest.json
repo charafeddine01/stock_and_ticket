@@ -1,0 +1,8 @@
+﻿{
+    "System":  "SOLVIS Hospital Asset \u0026 Operations System",
+    "Version":  "1.0.16",
+    "CreatedDate":  "2026-12-01 08:52:11",
+    "TargetServer":  "192.165.1.180",
+    "RemotePath":  "/var/www/solvis",
+    "FilesCount":  288
+}

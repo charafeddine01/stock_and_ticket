@@ -14,7 +14,7 @@
             "problemMatcher": "$msCompile"
         },
         {
-            "label": "Deploy to Ubuntu Server (192.168.77.5)",
+            "label": "Deploy to Ubuntu Server (192.165.1.180)",
             "type": "shell",
             "command": "powershell",
             "args": [

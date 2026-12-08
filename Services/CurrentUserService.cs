@@ -49,10 +49,12 @@ namespace StockPortal.Services
     public class CurrentUserService : ICurrentUserService
     {
         private readonly IHttpContextAccessor _httpContextAccessor;
+        private readonly IClientIdentityService? _clientIdentityService;
 
-        public CurrentUserService(IHttpContextAccessor httpContextAccessor)
+        public CurrentUserService(IHttpContextAccessor httpContextAccessor, IClientIdentityService? clientIdentityService = null)
         {
             _httpContextAccessor = httpContextAccessor;
+            _clientIdentityService = clientIdentityService;
         }
 
         public User? GetCurrentUser()
@@ -91,7 +93,34 @@ namespace StockPortal.Services
         public string GetDomainUser()
         {
             var user = GetCurrentUser();
-            return user?.DomainUser ?? Environment.UserName;
+            if (!string.IsNullOrWhiteSpace(user?.DomainUser))
+            {
+                return user.DomainUser;
+            }
+
+            if (_clientIdentityService != null)
+            {
+                return _clientIdentityService.GetClientUsername();
+            }
+
+            var context = _httpContextAccessor.HttpContext;
+            if (context != null)
+            {
+                if (context.Items.TryGetValue(ClientIdentityService.HttpContextItemKey, out var stored) && stored is string storedUser && !string.IsNullOrWhiteSpace(storedUser))
+                {
+                    return storedUser;
+                }
+
+                var domainClaim = AppClientIdentity.NormalizeUsername(context.User?.FindFirst("DomainUser")?.Value);
+                if (!string.IsNullOrWhiteSpace(domainClaim))
+                {
+                    return domainClaim;
+                }
+
+                return NetworkInfoHelper.IsLocalRequest(context) ? AppClientIdentity.CurrentPcUsername : string.Empty;
+            }
+
+            return AppClientIdentity.CurrentPcUsername;
         }
 
         public string GetRole()

@@ -207,54 +207,8 @@ namespace StockPortal.Data
                 context.SaveChanges();
             }
 
-            // Seed Users if empty
-            string currentPcUser = string.IsNullOrWhiteSpace(Environment.UserName) ? "Abbas" : Environment.UserName;
-
-            if (!context.Users.Any())
-            {
-                var itDept = context.Departments.FirstOrDefault(d => d.Name == "Information Technology");
-                var radDept = context.Departments.FirstOrDefault(d => d.Name == "Radiology & Imaging");
-                var cardDept = context.Departments.FirstOrDefault(d => d.Name == "Cardiology");
-                var bioDept = context.Departments.FirstOrDefault(d => d.Name == "Biomedical Engineering");
-
-                var users = new[]
-                {
-                    new User { FullName = "Abbas Al-Amiri", DomainUser = currentPcUser, Role = SystemRoles.Admin, DepartmentId = itDept?.Id, IsActive = true },
-                    new User { FullName = "Ahmed Mansour", DomainUser = "a.mansour", Role = "Field Support Technician", DepartmentId = itDept?.Id, IsActive = true },
-                    new User { FullName = "Dr. Sarah Jenkins", DomainUser = "s.jenkins", Role = "Lead Cardiologist", DepartmentId = cardDept?.Id, IsActive = true },
-                    new User { FullName = "Dr. Elena Rostova", DomainUser = "e.rostova", Role = "Radiology Consultant", DepartmentId = radDept?.Id, IsActive = true },
-                    new User { FullName = "Tariq Ziad", DomainUser = "t.ziad", Role = "Biomedical Equipment Engineer", DepartmentId = bioDept?.Id, IsActive = true },
-                    new User { FullName = "Former Staff", DomainUser = "inactive.user", Role = "Inactive Account", DepartmentId = itDept?.Id, IsActive = false }
-                };
-                context.Users.AddRange(users);
-                context.SaveChanges();
-
-                if (itDept != null && users.Length > 0)
-                {
-                    itDept.HeadUserId = users[0].Id;
-                    context.SaveChanges();
-                }
-            }
-
-            // Ensure all users have a secure password hash if null
-            try
-            {
-                var usersWithoutPassword = context.Users.Where(u => string.IsNullOrEmpty(u.PasswordHash)).ToList();
-                if (usersWithoutPassword.Any())
-                {
-                    var hasher = new Microsoft.AspNetCore.Identity.PasswordHasher<User>();
-                    foreach (var u in usersWithoutPassword)
-                    {
-                        string defaultPass = (u.Role == SystemRoles.Admin || (u.Role != null && u.Role.Contains("ADMIN"))) ? "Admin@123" : "Solvis@2026";
-                        u.PasswordHash = hasher.HashPassword(u, defaultPass);
-                    }
-                    context.SaveChanges();
-                }
-            }
-            catch
-            {
-                // Ignore transient schema transitions
-            }
+            // Note: Users are intentionally never seeded or modified automatically,
+            // whether the Users table is empty or already populated.
 
             // Seed Assets if empty
             if (!context.Assets.Any())
@@ -264,9 +218,9 @@ namespace StockPortal.Data
                 var suppliers = context.Suppliers.ToList();
                 var custodyTypes = context.CustodyTypes.ToList();
 
-                var abbas = users.FirstOrDefault(u => u.DomainUser == "a.amiri") ?? users.First();
-                var sarah = users.FirstOrDefault(u => u.DomainUser == "s.jenkins") ?? users.First();
-                var elena = users.FirstOrDefault(u => u.DomainUser == "e.rostova") ?? users.First();
+                var defaultOwner = users.FirstOrDefault(u => u.Role == SystemRoles.Admin) ?? users.FirstOrDefault();
+                var sarah = users.FirstOrDefault(u => u.DomainUser == "s.jenkins") ?? defaultOwner;
+                var elena = users.FirstOrDefault(u => u.DomainUser == "e.rostova") ?? defaultOwner;
 
                 var srvRoom = rooms.FirstOrDefault(r => r.RoomNo == 105) ?? rooms[0];
                 var clinicRoom = rooms.FirstOrDefault(r => r.RoomNo == 101) ?? rooms[0];
@@ -293,7 +247,7 @@ namespace StockPortal.Data
                         Status = "In Service",
                         SupplierId = dell.Id,
                         RoomId = srvRoom.Id,
-                        UserId = abbas.Id,
+                        UserId = defaultOwner?.Id,
                         CustodyTypeId = shared,
                         Specs = "{\"CPU\": \"2x Intel Xeon Gold 6330\", \"RAM\": \"128GB DDR4 ECC\", \"Storage\": \"8x 1.92TB SAS SSD RAID 10\"}",
                         BuyingDate = DateTime.Now.AddMonths(-14),
@@ -315,7 +269,7 @@ namespace StockPortal.Data
                         Status = "In Service",
                         SupplierId = philips.Id,
                         RoomId = radRoom.Id,
-                        UserId = elena.Id,
+                        UserId = elena?.Id,
                         CustodyTypeId = shared,
                         Specs = "{\"Model\": \"EPIQ 7 Diagnostic Ultrasound\", \"Probes\": \"Curved array, Linear, Phased array cardiac\", \"Screen\": \"21.5-inch HD Display\"}",
                         BuyingDate = DateTime.Now.AddMonths(-18),
@@ -337,7 +291,7 @@ namespace StockPortal.Data
                         Status = "Under Maintenance",
                         SupplierId = hp.Id,
                         RoomId = clinicRoom.Id,
-                        UserId = sarah.Id,
+                        UserId = sarah?.Id,
                         CustodyTypeId = personal,
                         Specs = "{\"Model\": \"EliteBook 850 G8\", \"CPU\": \"Intel Core i7-1165G7\", \"RAM\": \"16GB\", \"SSD\": \"512GB NVMe\"}",
                         BuyingDate = DateTime.Now.AddMonths(-8),
@@ -356,7 +310,7 @@ namespace StockPortal.Data
                         Status = "In Service",
                         SupplierId = cisco.Id,
                         RoomId = srvRoom.Id,
-                        UserId = abbas.Id,
+                        UserId = defaultOwner?.Id,
                         CustodyTypeId = shared,
                         Specs = "{\"Ports\": \"48x Gigabit PoE+\", \"Uplinks\": \"4x 10G SFP+\", \"Stacking\": \"StackWise-480\"}",
                         BuyingDate = DateTime.Now.AddMonths(-20),
@@ -378,7 +332,7 @@ namespace StockPortal.Data
                         Status = "In Service",
                         SupplierId = philips.Id,
                         RoomId = clinicRoom.Id,
-                        UserId = sarah.Id,
+                        UserId = sarah?.Id,
                         CustodyTypeId = shared,
                         Specs = "{\"Model\": \"Carescape B850 Monitor\", \"Parameters\": \"ECG, SpO2, NIBP, Temp\"}",
                         BuyingDate = DateTime.Now.AddMonths(-12),
@@ -400,7 +354,7 @@ namespace StockPortal.Data
                         Status = "In Service",
                         SupplierId = dell.Id,
                         RoomId = srvRoom.Id,
-                        UserId = abbas.Id,
+                        UserId = defaultOwner?.Id,
                         CustodyTypeId = shared,
                         Specs = "{\"Capacity\": \"40kVA / 36kW\", \"Battery Bank\": \"32x 12V 100Ah\"}",
                         BuyingDate = DateTime.Now.AddMonths(-16),
@@ -416,24 +370,27 @@ namespace StockPortal.Data
                 context.Assets.AddRange(assetList);
                 context.SaveChanges();
 
-                // Add Asset History records
-                foreach (var a in assetList)
+                // Add Asset History records only if users exist in the database
+                if (defaultOwner != null)
                 {
-                    context.AssetHistories.Add(new AssetHistory
+                    foreach (var a in assetList)
                     {
-                        AssetId = a.Id,
-                        UserId = a.UserId ?? abbas.Id,
-                        RoomId = a.RoomId ?? srvRoom.Id,
-                        CustodyTypeId = a.CustodyTypeId ?? shared,
-                        AssignedOn = a.BuyingDate ?? DateTime.Now.AddMonths(-6),
-                        Notes = "Initial commissioning and asset custody tagging"
-                    });
+                        context.AssetHistories.Add(new AssetHistory
+                        {
+                            AssetId = a.Id,
+                            UserId = a.UserId ?? defaultOwner.Id,
+                            RoomId = a.RoomId ?? srvRoom.Id,
+                            CustodyTypeId = a.CustodyTypeId ?? shared,
+                            AssignedOn = a.BuyingDate ?? DateTime.Now.AddMonths(-6),
+                            Notes = "Initial commissioning and asset custody tagging"
+                        });
+                    }
+                    context.SaveChanges();
                 }
-                context.SaveChanges();
             }
 
-            // Seed Tickets if empty
-            if (!context.Tickets.Any())
+            // Seed Tickets if empty (only when users and assets exist)
+            if (!context.Tickets.Any() && context.Users.Any() && context.Assets.Any())
             {
                 var assets = context.Assets.ToList();
                 var users = context.Users.ToList();
@@ -445,7 +402,7 @@ namespace StockPortal.Data
                 var sarah = users.FirstOrDefault(u => u.DomainUser == "s.jenkins") ?? users.First();
                 var elena = users.FirstOrDefault(u => u.DomainUser == "e.rostova") ?? users.First();
                 var ahmed = users.FirstOrDefault(u => u.DomainUser == "a.mansour") ?? users.First();
-                var abbas = users.FirstOrDefault(u => u.DomainUser == "a.amiri") ?? users.First();
+                var adminOwner = users.FirstOrDefault(u => u.Role == SystemRoles.Admin) ?? users.First();
 
                 var ticket1 = new Ticket
                 {
@@ -472,8 +429,8 @@ namespace StockPortal.Data
                 var ticket3 = new Ticket
                 {
                     AssetId = server.Id,
-                    OpenedBy = abbas.Id,
-                    OnBehalfOf = abbas.Id,
+                    OpenedBy = adminOwner.Id,
+                    OnBehalfOf = adminOwner.Id,
                     Type = "Hardware",
                     StatusId = 5, // closed
                     Priority = 2, // Medium
@@ -1264,7 +1221,6 @@ namespace StockPortal.Data
             {
                 var userMap = new System.Collections.Generic.Dictionary<string, (string NameAr, string RoleAr)>(System.StringComparer.OrdinalIgnoreCase)
                 {
-                    ["Abbas Al-Amiri"] = ("عباس العامري", "مدير تقنية المعلومات ومسؤول النظم الرئيسي"),
                     ["Ahmed Mansour"] = ("أحمد منصور", "فني دعم ميداني وصيانة"),
                     ["Dr. Sarah Jenkins"] = ("د. سارة جنكينز", "استشاري أول أمراض القلب"),
                     ["Dr. Elena Rostova"] = ("د. إيلينا روستوفا", "استشاري الأشعة والتصوير الطبي"),
@@ -1281,53 +1237,6 @@ namespace StockPortal.Data
                     }
                 }
                 context.SaveChanges();
-            }
-            catch {}
-
-            // Ensure primary PC workstation user "Abbas" is active and mapped to workstation asset "MYPC"
-            try
-            {
-                var abbasUser = context.Users.FirstOrDefault(u => 
-                    (u.DomainUser != null && u.DomainUser.ToLower() == "abbas") ||
-                    (u.FullName != null && u.FullName.ToLower().Contains("abbas"))
-                );
-
-                if (abbasUser != null)
-                {
-                    if (abbasUser.IsActive != true)
-                    {
-                        abbasUser.IsActive = true;
-                        context.SaveChanges();
-                    }
-
-                    var mypcAsset = context.Assets.FirstOrDefault(a => a.HospitalNo != null && a.HospitalNo.ToLower() == "mypc");
-                    if (mypcAsset == null)
-                    {
-                        var pcCategory = context.AssetCategories.FirstOrDefault(c => c.Name == "PC");
-                        var firstRoom = context.Rooms.FirstOrDefault();
-
-                        context.Assets.Add(new Asset
-                        {
-                            HospitalNo = "MYPC",
-                            SerialNo = "PC-MYPC-001",
-                            Brand = "Workstation PC",
-                            CategoryId = pcCategory?.Id ?? 1,
-                            Type = "PC",
-                            Status = "In Service",
-                            UserId = abbasUser.Id,
-                            RoomId = firstRoom?.Id ?? 1,
-                            MaintenanceTeam = MaintenanceTeams.IT,
-                            BuyingDate = DateTime.Now.AddMonths(-6),
-                            NeedsPeriodic = false
-                        });
-                        context.SaveChanges();
-                    }
-                    else if (mypcAsset.UserId == null || mypcAsset.UserId != abbasUser.Id)
-                    {
-                        mypcAsset.UserId = abbasUser.Id;
-                        context.SaveChanges();
-                    }
-                }
             }
             catch {}
         }
@@ -1376,53 +1285,6 @@ namespace StockPortal.Data
                     }
                 }
                 context.SaveChanges();
-            }
-            catch {}
-
-            // Ensure primary PC workstation user "Abbas" is active and mapped to workstation asset "MYPC"
-            try
-            {
-                var abbasUser = context.Users.FirstOrDefault(u => 
-                    (u.DomainUser != null && u.DomainUser.ToLower() == "abbas") ||
-                    (u.FullName != null && u.FullName.ToLower().Contains("abbas"))
-                );
-
-                if (abbasUser != null)
-                {
-                    if (abbasUser.IsActive != true)
-                    {
-                        abbasUser.IsActive = true;
-                        context.SaveChanges();
-                    }
-
-                    var mypcAsset = context.Assets.FirstOrDefault(a => a.HospitalNo != null && a.HospitalNo.ToLower() == "mypc");
-                    if (mypcAsset == null)
-                    {
-                        var pcCategory = context.AssetCategories.FirstOrDefault(c => c.Name == "PC");
-                        var firstRoom = context.Rooms.FirstOrDefault();
-
-                        context.Assets.Add(new Asset
-                        {
-                            HospitalNo = "MYPC",
-                            SerialNo = "PC-MYPC-001",
-                            Brand = "Workstation PC",
-                            CategoryId = pcCategory?.Id ?? 1,
-                            Type = "PC",
-                            Status = "In Service",
-                            UserId = abbasUser.Id,
-                            RoomId = firstRoom?.Id ?? 1,
-                            MaintenanceTeam = MaintenanceTeams.IT,
-                            BuyingDate = DateTime.Now.AddMonths(-6),
-                            NeedsPeriodic = false
-                        });
-                        context.SaveChanges();
-                    }
-                    else if (mypcAsset.UserId == null || mypcAsset.UserId != abbasUser.Id)
-                    {
-                        mypcAsset.UserId = abbasUser.Id;
-                        context.SaveChanges();
-                    }
-                }
             }
             catch {}
         }
